@@ -1,0 +1,50 @@
+{
+  "manifest_version": 2,
+  "name": "Pure Browser Agent",
+  "version": "1.0.0",
+  "description": "Голосовой AI-агент и автоматизация браузера",
+
+  "permissions": [
+    "activeTab",
+    "tabs",
+    "captureTab",
+    "storage",
+    "<all_urls>"
+  ],
+
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "ai-agent@noserver.local",
+      "strict_min_version": "109.0"
+    }
+  },
+
+  "background": {
+    "scripts": [
+      "tools.js",
+      "background.js"
+    ]
+  },
+
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content-tools.js", "content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ],
+
+  "browser_action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "48": "icons/icon-48.png",
+      "96": "icons/icon-96.png"
+    }
+  },
+
+  "icons": {
+    "48": "icons/icon-48.png",
+    "96": "icons/icon-96.png"
+  }
+}

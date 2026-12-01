@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+
+<div id="app">
+  <header>
+    <h1>Pure Browser Agent</h1>
+    <div id="header-controls">
+      <button id="mic-btn" data-i18n-title="mic_title" title="Начать запись команды (альтернатива триггеру)">&#127908;</button>
+      <button id="mute-btn" data-i18n-title="mute_title" data-i18n="mute_text" title="Остановить звук (ТИХО!)">ТИХО!</button>
+      <span id="status-dot" class="dot"></span>
+    </div>
+  </header>
+
+  <div id="tabs">
+    <button class="tab active" data-tab="chat" data-i18n="tab_chat">Чат</button>
+    <button class="tab" data-tab="tools" data-i18n="tab_tools">Инструменты</button>
+    <!-- DEBUG (hidden until admin mode): keyword detection debug tab -->
+    <button class="tab admin-hidden" data-tab="debug" style="display:none" data-i18n="tab_debug">Отладка</button>
+    <!-- END DEBUG -->
+    <button class="tab" data-tab="saved" data-i18n="tab_saved">Сохранённые</button>
+    <button class="tab" data-tab="settings" data-i18n="tab_settings">Настройки</button>
+  </div>
+
+  <!-- Chat tab -->
+  <div id="tab-chat" class="tab-content active">
+    <div id="chat-messages"></div>
+    <div id="chat-input-area">
+      <textarea id="chat-input" rows="1" data-i18n-placeholder="chat_placeholder" placeholder="Сообщение..." autofocus></textarea>
+      <button id="stop-btn" data-i18n-title="stop_title" title="Остановить агента" style="display:none">&#9632;</button>
+      <button id="send-btn" data-i18n-title="send_title" title="Отправить">&#9654;</button>
+    </div>
+  </div>
+
+  <!-- Tools tab -->
+  <div id="tab-tools" class="tab-content">
+    <div id="tools-list"></div>
+    <div id="tools-add">
+      <div class="setting-group">
+        <label data-i18n="add_tool_label">Добавить инструмент (JSON)</label>
+        <textarea id="tool-json-input" rows="7" placeholder='{"name":"my_tool","description":"Does something","parameters":{"type":"object","properties":{...},"required":[...]},"scripts":"return document.title;"}'></textarea>
+        <small class="hint" data-i18n="tool_scripts_warning">Предупреждение: поле scripts выполняется как код в контексте страницы. Добавляйте только доверенный код. args доступен внутри, используйте return для результата.</small>
+      </div>
+      <div class="actions">
+        <button id="add-tool-btn" class="btn-primary" data-i18n="add_btn">Добавить</button>
+        <label class="btn-secondary" for="tool-file-input" data-i18n="load_file">Загрузить файл</label>
+        <input type="file" id="tool-file-input" accept=".json" style="display:none">
+      </div>
+      <div id="tools-status" class="hint"></div>
+    </div>
+  </div>
+
+  <!-- Saved pages tab -->
+  <div id="tab-saved" class="tab-content">
+    <div class="setting-group">
+      <label data-i18n="saved_label">Скачать страницу (без открытия вкладки)</label>
+      <input type="text" id="saved-url" placeholder="https://example.com">
+    </div>
+    <div class="actions">
+      <button id="saved-save-btn" class="btn-primary" data-i18n="save_btn">Сохранить</button>
+      <button id="saved-refresh-btn" class="btn-secondary" data-i18n="refresh_btn">Обновить список</button>
+    </div>
+    <div id="saved-status" class="hint"></div>
+    <div id="saved-list"></div>
+  </div>
+
+  <!-- DEBUG (hidden until admin mode): keyword detection debug tab -->
+  <div id="tab-debug" class="tab-content" style="display:none">
+    <div class="debug-toolbar">
+      <span data-i18n="debug_label">Распознанный текст (ключевое слово)</span>
+      <button id="debug-clear-btn" class="btn-secondary" data-i18n="clear_btn">Очистить</button>
+    </div>
+    <div id="debug-log"></div>
+  </div>
+  <!-- END DEBUG -->
+
+  <!-- Settings tab -->
+  <div id="tab-settings" class="tab-content">
+    <div class="setting-group">
+      <label data-i18n="llm_url">LLM URL</label>
+      <input type="text" id="cfg-llm-url" placeholder="https://example.com/v1/chat/completions">
+    </div>
+    <div class="setting-group">
+      <label data-i18n="llm_key">LLM API Key</label>
+      <input type="password" id="cfg-llm-api-key" placeholder="sk-..." autocomplete="off">
+    </div>
+    <div class="setting-group">
+      <label data-i18n="llm_model">Модель LLM</label>
+      <input type="text" id="cfg-llm-model" list="llm-models" placeholder="Qwen 3.6">
+      <datalist id="llm-models">
+        <option value="Qwen 3.6"></option>
+        <option value="gpt-4o"></option>
+        <option value="gpt-4o-mini"></option>
+        <option value="gpt-4.1"></option>
+        <option value="gpt-4.1-mini"></option>
+      </datalist>
+    </div>
+    <hr class="settings-separator">
+    <div class="setting-group">
+      <label data-i18n="stt_url">STT URL (серверная модель)</label>
+      <input type="text" id="cfg-stt-url" placeholder="https://examples.com/v1/audio/transcriptions">
+    </div>
+    <div class="setting-group">
+      <label data-i18n="stt_key">STT API Key</label>
+      <input type="password" id="cfg-stt-api-key" placeholder="sk-..." autocomplete="off">
+    </div>
+    <div class="setting-group">
+      <label data-i18n="stt_model">Модель STT</label>
+      <input type="text" id="cfg-stt-model" list="stt-models" placeholder="gigaam-v3-e2e-rnnt">
+      <datalist id="stt-models">
+        <option value="gigaam-v3-e2e-rnnt"></option>
+        <option value="whisper-1"></option>
+        <option value="whisper-large-v3"></option>
+      </datalist>
+    </div>
+    <hr class="settings-separator">
+    <div class="setting-group">
+      <label data-i18n="keyword_url">Keyword URL (распознавание ключевого слова)</label>
+      <input type="text" id="cfg-keyword-url" placeholder="https://examples.com/v1/audio/transcriptions">
+    </div>
+    <div class="setting-group">
+      <label data-i18n="keyword_key">Keyword API Key</label>
+      <input type="password" id="cfg-keyword-api-key" placeholder="sk-..." autocomplete="off">
+    </div>
+    <div class="setting-group">
+      <label data-i18n="keyword_model">Модель Keyword</label>
+      <input type="text" id="cfg-keyword-model" list="keyword-models" placeholder="gigaam-v3-e2e-rnnt">
+      <datalist id="keyword-models">
+        <option value="gigaam-v3-e2e-rnnt"></option>
+        <option value="whisper-1"></option>
+      </datalist>
+    </div>
+    <hr class="settings-separator">
+    <div class="setting-group">
+      <label data-i18n="tts_url">TTS URL</label>
+      <input type="text" id="cfg-tts-url" placeholder="https://examples.com/tts">
+    </div>
+    <div class="setting-group">
+      <label data-i18n="tts_key">TTS API Key</label>
+      <input type="password" id="cfg-tts-api-key" placeholder="sk-..." autocomplete="off">
+    </div>
+    <div class="setting-group">
+      <label data-i18n="tts_model">Модель TTS</label>
+      <input type="text" id="cfg-tts-model" list="tts-models" placeholder="omnivoice">
+      <datalist id="tts-models">
+        <option value="omnivoice"></option>
+        <option value="tts-1"></option>
+        <option value="tts-1-hd"></option>
+        <option value="gpt-4o-mini-tts"></option>
+      </datalist>
+    </div>
+    <div class="setting-group">
+      <label data-i18n="trigger_word">Слово-триггер</label>
+      <input type="text" id="cfg-trigger" placeholder="dodecahedron">
+    </div>
+    <div class="setting-group">
+      <label>
+        <input type="checkbox" id="cfg-listening">
+        <span data-i18n="listening_label">Непрерывное прослушивание</span>
+      </label>
+      <small class="hint" data-i18n="listening_hint">Постоянно слушать микрофон для триггер-слова</small>
+    </div>
+    <div class="setting-group">
+      <label data-i18n="theme_label">Тема оформления</label>
+      <select id="cfg-theme">
+        <option value="dark" data-i18n="theme_dark">Тёмная</option>
+        <option value="light" selected data-i18n="theme_light">Светлая (по умолчанию)</option>
+        <option value="green" data-i18n="theme_green">Зелёная</option>
+      </select>
+    </div>
+    <div class="setting-group">
+      <label data-i18n="language_label">Язык интерфейса</label>
+      <select id="cfg-lang">
+        <option value="ru">Русский</option>
+        <option value="en" selected>English</option>
+        <option value="zh">中文</option>
+      </select>
+    </div>
+    <div class="actions">
+      <button id="save-btn" class="btn-primary" data-i18n="save_btn">Сохранить</button>
+      <button id="clear-btn" class="btn-secondary" data-i18n="clear_chat_btn">Очистить чат</button>
+    </div>
+  </div>
+</div>
+
+<script src="popup.js"></script>
+</body>
+</html>
