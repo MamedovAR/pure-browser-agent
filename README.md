@@ -34,7 +34,24 @@ Keys are stored locally in `browser.storage.local` and sent as `Authorization: B
 - Page control: clicking, typing, scrolling, reading, searching, and navigation.
 - Tab management: list, switch, open a new tab, and screenshots.
 - Saving pages locally and reading saved pages back through the agent.
+- Remote database access via an sqld HTTP server (read-only): query, list tables, describe table schema.
 - Custom tools using the extension's own flat tool format (see below).
+
+## Remote database (sqld)
+
+In **Settings** fill in:
+
+- **Database URL** — the sqld HTTP endpoint (e.g. `http://localhost:8080`) that accepts `POST` with `{"statements": ["..."]}` and returns JSON results.
+- **Database token** — optional; sent as `Authorization: Bearer <token>`.
+- **Max rows** — default row limit (100, capped at 1000 per call).
+
+The agent gets three built-in tools:
+
+- `db_query` — run a read-only SQL query (`SELECT`, `WITH`, `EXPLAIN`, `PRAGMA`). Mutating statements and multiple statements are rejected.
+- `db_list_tables` — list tables and views.
+- `db_describe_table` — describe table columns (name, type, notnull, default, pk).
+
+For stronger protection, use a read-only token/database on the sqld server side as well.
 
 ## Custom tool format
 

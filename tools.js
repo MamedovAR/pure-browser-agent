@@ -156,6 +156,34 @@ var BUILTIN_TOOLS = [
         max_length: { type: 'number', description: 'Maximum characters of text to return (default 8000)' }
       }
     }
+  },
+  {
+    name: 'db_query',
+    description: 'Run a read-only SQL query against the remote database (sqld). Use for SELECT/WITH/EXPLAIN/PRAGMA. Returns columns and rows as JSON. Use db_list_tables and db_describe_table to inspect the schema first.',
+    parameters: {
+      type: 'object',
+      properties: {
+        sql: { type: 'string', description: 'Read-only SQL query, e.g. "SELECT id, name FROM users LIMIT 10"' },
+        max_rows: { type: 'number', description: 'Maximum number of rows to return (defaults to the configured limit)' }
+      },
+      required: ['sql']
+    }
+  },
+  {
+    name: 'db_list_tables',
+    description: 'List all tables and views in the remote database (sqld). Use this to discover the schema before querying.',
+    parameters: { type: 'object', properties: {} }
+  },
+  {
+    name: 'db_describe_table',
+    description: 'Describe the columns of a table in the remote database (sqld): name, type, notnull, default value and primary key flag.',
+    parameters: {
+      type: 'object',
+      properties: {
+        table: { type: 'string', description: 'Table name, e.g. "users"' }
+      },
+      required: ['table']
+    }
   }
 ];
 

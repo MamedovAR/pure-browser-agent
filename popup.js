@@ -38,6 +38,9 @@ var I18N = {
     keyword_url: 'Keyword URL (распознавание ключевого слова)',
     keyword_key: 'Keyword API Key', keyword_model: 'Модель Keyword',
     tts_url: 'TTS URL', tts_key: 'TTS API Key', tts_model: 'Модель TTS',
+    db_url: 'URL базы данных (sqld HTTP)', db_token: 'Токен базы данных (необязательно)',
+    db_max_rows: 'Максимум строк в ответе (по умолчанию 100)',
+    db_hint: 'Доступны только запросы на чтение (SELECT/WITH/EXPLAIN/PRAGMA).',
     trigger_word: 'Слово-триггер', listening_label: 'Непрерывное прослушивание',
     listening_hint: 'Постоянно слушать микрофон для триггер-слова',
     theme_label: 'Тема оформления', theme_dark: 'Тёмная',
@@ -73,6 +76,9 @@ var I18N = {
     keyword_url: 'Keyword URL (keyword recognition)',
     keyword_key: 'Keyword API Key', keyword_model: 'Keyword model',
     tts_url: 'TTS URL', tts_key: 'TTS API Key', tts_model: 'TTS model',
+    db_url: 'Database URL (sqld HTTP)', db_token: 'Database token (optional)',
+    db_max_rows: 'Max rows in response (default 100)',
+    db_hint: 'Only read-only queries are allowed (SELECT/WITH/EXPLAIN/PRAGMA).',
     trigger_word: 'Trigger word', listening_label: 'Continuous listening',
     listening_hint: 'Continuously listen to the microphone for the trigger word',
     theme_label: 'Theme', theme_dark: 'Dark',
@@ -108,6 +114,9 @@ var I18N = {
     keyword_url: 'Keyword URL（关键词识别）',
     keyword_key: 'Keyword API Key', keyword_model: 'Keyword 模型',
     tts_url: 'TTS URL', tts_key: 'TTS API Key', tts_model: 'TTS 模型',
+    db_url: '数据库 URL（sqld HTTP）', db_token: '数据库令牌（可选）',
+    db_max_rows: '响应最大行数（默认 100）',
+    db_hint: '仅允许只读查询（SELECT/WITH/EXPLAIN/PRAGMA）。',
     trigger_word: '触发词', listening_label: '持续监听',
     listening_hint: '持续监听麦克风以识别触发词',
     theme_label: '主题', theme_dark: '深色',
@@ -394,7 +403,8 @@ var BUILTIN_TOOL_NAMES = [
   'click_element', 'type_text', 'scroll_page', 'read_page',
   'navigate', 'go_back', 'wait', 'search_page', 'screenshot_info',
   'open_new_tab', 'take_screenshot', 'switch_tab', 'list_tabs',
-  'save_page', 'list_saved_pages', 'read_saved_page'
+  'save_page', 'list_saved_pages', 'read_saved_page',
+  'db_query', 'db_list_tables', 'db_describe_table'
 ];
 
 function renderTools() {
@@ -620,6 +630,9 @@ browser.runtime.sendMessage({ type: 'GET_CONFIG' }, function (response) {
     document.getElementById('cfg-tts-url').value = c.ttsUrl || '';
     document.getElementById('cfg-tts-api-key').value = c.ttsApiKey || '';
     document.getElementById('cfg-tts-model').value = c.ttsModel || '';
+    document.getElementById('cfg-db-url').value = c.dbUrl || '';
+    document.getElementById('cfg-db-token').value = c.dbAuthToken || '';
+    document.getElementById('cfg-db-max-rows').value = c.dbMaxRows || 100;
     document.getElementById('cfg-trigger').value = c.triggerWord || '';
     document.getElementById('cfg-listening').checked = !!c.listeningEnabled;
     applyTheme(c.theme);
@@ -655,6 +668,9 @@ document.getElementById('save-btn').addEventListener('click', function () {
     ttsUrl: document.getElementById('cfg-tts-url').value.trim(),
     ttsApiKey: document.getElementById('cfg-tts-api-key').value.trim(),
     ttsModel: document.getElementById('cfg-tts-model').value.trim(),
+    dbUrl: document.getElementById('cfg-db-url').value.trim(),
+    dbAuthToken: document.getElementById('cfg-db-token').value.trim(),
+    dbMaxRows: Number(document.getElementById('cfg-db-max-rows').value) || 100,
     triggerWord: document.getElementById('cfg-trigger').value.trim(),
     listeningEnabled: document.getElementById('cfg-listening').checked,
     theme: document.getElementById('cfg-theme').value,

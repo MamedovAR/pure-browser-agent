@@ -19,6 +19,9 @@ var DEFAULT_CONFIG = {
   theme: 'light',
   lang: 'en',
   model: 'Qwen 3.6',
+  dbUrl: '',
+  dbAuthToken: '',
+  dbMaxRows: 100,
 };
 
 var config = Object.assign({}, DEFAULT_CONFIG);
@@ -354,6 +357,7 @@ var SYSTEM_PROMPT = [
   'You have the following tools available to interact with the current web page.',
   'Use tools when the user asks you to do something on the page.',
   'Use the take_screenshot tool to inspect the visual layout of a page (the image is sent to you).',
+  'When the user asks about data in the remote database, use db_list_tables and db_describe_table to inspect the schema first, then db_query with read-only SQL. Do not use page tools for database queries.',
   'For general questions, answer normally in plain text.',
   'IMPORTANT: Never use markdown formatting. No asterisks, hashes, backticks, or code fences. NEVER use such symbols as "*", "/", "\\". NEVER use fonts and text highlighting. ',
   'Respond in plain text only.',
@@ -365,6 +369,218 @@ var LANG_NAMES = { ru: 'Russian', en: 'English', zh: 'Chinese' };
 function getSystemPrompt() {
   var langName = LANG_NAMES[config.lang] || LANG_NAMES.en;
   return SYSTEM_PROMPT + '\nAlways respond to the user in ' + langName + ', regardless of the language of the request.';
+}
+
+// ---------------------------------------------------------------------------
+// Remote database (sqld HTTP API) -- read-only tools
+// ---------------------------------------------------------------------------
+function maskSqlLiterals(sql) {
+  var out = '';
+  var i = 0;
+  var n = sql.length;
+  while (i < n) {
+    var c = sql[i];
+    var d = sql[i + 1];
+    if (c === '-' && d === '-') {
+      while (i < n && sql[i] !== '\n') { out += ' '; i++; }
+      continue;
+    }
+    if (c === '/' && d === '*') {
+      out += '  '; i += 2;
+      while (i < n && !(sql[i] === '*' && sql[i + 1] === '/')) {
+        out += sql[i] === '\n' ? '\n' : ' '; i++;
+      }
+      if (i < n) { out += '  '; i += 2; }
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') {
+      var q = c;
+      out += ' '; i++;
+      while (i < n) {
+        if (sql[i] === q) {
+          if (sql[i + 1] === q) { out += '  '; i += 2; continue; }
+          out += ' '; i++; break;
+        }
+        out += sql[i] === '\n' ? '\n' : ' '; i++;
+      }
+      continue;
+    }
+    if (c === '[') {
+      out += ' '; i++;
+      while (i < n && sql[i] !== ']') { out += sql[i] === '\n' ? '\n' : ' '; i++; }
+      if (i < n) { out += ' '; i++; }
+      continue;
+    }
+    out += c; i++;
+  }
+  return out;
+}
+
+function validateReadOnlySql(sql) {
+  if (typeof sql !== 'string' || !sql.trim()) return 'SQL query is required';
+  var masked = maskSqlLiterals(sql).trim();
+  var parts = masked.split(';').filter(function (p) { return p.trim(); });
+  if (parts.length === 0) return 'SQL query is required';
+  if (parts.length > 1) return 'Only a single SQL statement is allowed';
+  var stmt = parts[0].trim();
+  var m = stmt.match(/^([a-z]+)/i);
+  var lead = m ? m[1].toLowerCase() : '';
+  if (['select', 'with', 'explain', 'pragma'].indexOf(lead) < 0) {
+    return 'Only read-only statements are allowed (SELECT, WITH, EXPLAIN, PRAGMA)';
+  }
+  if (lead === 'with' || lead === 'explain') {
+    if (/\b(insert|update|delete|replace|create|drop|alter|attach|detach|vacuum|reindex|begin|commit|rollback|savepoint|release|truncate|grant|revoke)\b/i.test(stmt)) {
+      return 'Only read-only statements are allowed (mutating keywords are forbidden)';
+    }
+  }
+  if (lead === 'pragma') {
+    if (stmt.indexOf('=') >= 0) return 'PRAGMA assignments are not allowed (read-only mode)';
+    if (/\bwritable_schema\b/i.test(stmt)) return 'PRAGMA writable_schema is not allowed';
+  }
+  return null;
+}
+
+function decodeSqldCell(cell) {
+  if (cell === null || typeof cell !== 'object') return cell;
+  if (Object.prototype.hasOwnProperty.call(cell, 'type')) {
+    var t = cell.type;
+    if (t === 'null') return null;
+    var v = cell.value;
+    if (t === 'integer' || t === 'float') {
+      var num = Number(v);
+      return isNaN(num) ? v : num;
+    }
+    return v === undefined ? null : v;
+  }
+  return cell;
+}
+
+function normalizeDbResult(r, maxRows) {
+  if (!r || typeof r !== 'object') return { error: 'Unexpected database response' };
+  if (r.error) {
+    var msg = typeof r.error === 'string' ? r.error : (r.error.message || JSON.stringify(r.error));
+    return { error: msg };
+  }
+  var cols = r.columns || r.cols || [];
+  var columns = Array.isArray(cols) ? cols.map(function (c) {
+    return typeof c === 'string' ? c : (c && c.name) || String(c);
+  }) : [];
+  var rawRows = Array.isArray(r.rows) ? r.rows : [];
+  var rowCount = typeof r.rows_count === 'number'
+    ? r.rows_count
+    : (typeof r.affected_row_count === 'number' ? r.affected_row_count : rawRows.length);
+  var limit = maxRows > 0 ? maxRows : 100;
+  var truncated = false;
+  if (rawRows.length > limit) {
+    rawRows = rawRows.slice(0, limit);
+    truncated = true;
+  }
+  var rows = rawRows.map(function (row) {
+    if (Array.isArray(row)) return row.map(decodeSqldCell);
+    if (row && typeof row === 'object' && Array.isArray(row.values)) {
+      return row.values.map(decodeSqldCell);
+    }
+    if (row && typeof row === 'object') {
+      return columns.map(function (c) { return decodeSqldCell(row[c]); });
+    }
+    return [decodeSqldCell(row)];
+  });
+  if (rowCount > rows.length) truncated = true;
+  return { columns: columns, rows: rows, rowCount: rowCount, truncated: truncated };
+}
+
+function parseSqldResponse(json, maxRows) {
+  if (json == null) return { error: 'Empty database response' };
+  if (!Array.isArray(json) && Array.isArray(json.results)) {
+    var items = json.results;
+    for (var i = 0; i < items.length; i++) {
+      var item = items[i];
+      if (!item) continue;
+      if (item.type === 'error') {
+        var em = item.error && item.error.message ? item.error.message : (item.error || 'Database error');
+        return { error: String(em) };
+      }
+      if (item.response) {
+        if (item.response.type === 'error') {
+          var rm = item.response.error && item.response.error.message ? item.response.error.message : (item.response.error || 'Database error');
+          return { error: String(rm) };
+        }
+        return normalizeDbResult(item.response.result || item.response, maxRows);
+      }
+      if (item.results !== undefined || item.columns || item.cols) {
+        var inner = Array.isArray(item.results) ? item.results[0] : item.results;
+        return normalizeDbResult(inner || item, maxRows);
+      }
+    }
+    return { error: 'Unexpected database response' };
+  }
+  if (Array.isArray(json)) {
+    var first = json[0];
+    if (!first) return { error: 'Empty database response' };
+    if (first.error) return normalizeDbResult(first, maxRows);
+    if (first.results !== undefined) {
+      var r = Array.isArray(first.results) ? first.results[0] : first.results;
+      if (r && r.error) return normalizeDbResult(r, maxRows);
+      return normalizeDbResult(r || {}, maxRows);
+    }
+    if (first.response) {
+      if (first.response.type === 'error') {
+        var fe = first.response.error && first.response.error.message ? first.response.error.message : (first.response.error || 'Database error');
+        return { error: String(fe) };
+      }
+      return normalizeDbResult(first.response.result || first.response, maxRows);
+    }
+    return normalizeDbResult(first, maxRows);
+  }
+  if (typeof json === 'object') {
+    if (json.error) return normalizeDbResult(json, maxRows);
+    if (json.result) return normalizeDbResult(json.result, maxRows);
+  }
+  return { error: 'Unexpected database response: ' + JSON.stringify(json).slice(0, 300) };
+}
+
+function sqldQuery(sql, maxRows) {
+  if (!config.dbUrl || !String(config.dbUrl).trim()) {
+    return Promise.resolve({ error: 'Database is not configured. Set the sqld URL in Settings.' });
+  }
+  var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  var timer = null;
+  if (ctrl) {
+    timer = setTimeout(function () { try { ctrl.abort(); } catch (_) {} }, 15000);
+  }
+  var headers = { 'Content-Type': 'application/json' };
+  if (config.dbAuthToken) headers['Authorization'] = 'Bearer ' + config.dbAuthToken;
+  return fetch(String(config.dbUrl).trim(), {
+    method: 'POST',
+    headers: headers,
+    body: JSON.stringify({ statements: [sql] }),
+    signal: ctrl ? ctrl.signal : undefined
+  }).then(function (resp) {
+    return resp.text().then(function (text) {
+      if (!resp.ok) throw new Error('Database HTTP ' + resp.status + ': ' + (text || resp.statusText));
+      var json;
+      try { json = JSON.parse(text); } catch (_) {
+        throw new Error('Invalid JSON from database: ' + text.slice(0, 300));
+      }
+      return parseSqldResponse(json, maxRows);
+    });
+  }).catch(function (e) {
+    if (e && e.name === 'AbortError') return { error: 'Database request timed out' };
+    return { error: e && e.message ? e.message : String(e) };
+  }).then(function (res) {
+    if (timer) clearTimeout(timer);
+    return res;
+  });
+}
+
+function dbReadOnlyQuery(sql, maxRows) {
+  var err = validateReadOnlySql(sql);
+  if (err) return Promise.resolve({ error: err });
+  var limit = Number(maxRows) > 0
+    ? Math.floor(Number(maxRows))
+    : (Number(config.dbMaxRows) > 0 ? Math.floor(Number(config.dbMaxRows)) : 100);
+  if (limit > 1000) limit = 1000;
+  return sqldQuery(sql, limit);
 }
 
 // ---------------------------------------------------------------------------
@@ -439,6 +655,52 @@ function executeTool(toolName, args, tabId) {
       return browser.tabs.update(target.id, { active: true }).then(function (updated) {
         return { result: 'Switched to tab "' + (updated.title || '') + '" (' + (updated.url || '') + ')' };
       }).catch(function (e) { return { error: e.message }; });
+    });
+  }
+
+  // --- db_query: read-only SQL query against sqld ----------------------------
+  if (toolName === 'db_query') {
+    return dbReadOnlyQuery(String(args.sql || ''), args.max_rows);
+  }
+
+  // --- db_list_tables: tables and views from sqlite_master -------------------
+  if (toolName === 'db_list_tables') {
+    return dbReadOnlyQuery(
+      "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name",
+      1000
+    ).then(function (res) {
+      if (res.error) return res;
+      var typeIdx = res.columns.indexOf('type');
+      var nameIdx = res.columns.indexOf('name');
+      var tables = res.rows.map(function (row) {
+        return { type: row[typeIdx], name: row[nameIdx] };
+      });
+      return { tables: tables, count: tables.length };
+    });
+  }
+
+  // --- db_describe_table: PRAGMA table_info(column schema) -------------------
+  if (toolName === 'db_describe_table') {
+    var table = String(args.table || '').trim();
+    if (!/^[A-Za-z0-9_]+$/.test(table)) {
+      return Promise.resolve({ error: 'Invalid table name' });
+    }
+    return dbReadOnlyQuery('PRAGMA table_info("' + table + '")', 1000).then(function (res) {
+      if (res.error) return res;
+      var cols = res.columns || [];
+      var idx = function (n) { return cols.indexOf(n); };
+      var iName = idx('name'), iType = idx('type'), iNotNull = idx('notnull'), iDefault = idx('dflt_value'), iPk = idx('pk');
+      var columns = (res.rows || []).map(function (row) {
+        return {
+          name: row[iName],
+          type: row[iType],
+          notnull: !!row[iNotNull],
+          default: row[iDefault],
+          pk: !!row[iPk]
+        };
+      });
+      if (!columns.length) return { error: 'Table "' + table + '" not found or has no columns' };
+      return { table: table, columns: columns };
     });
   }
 
@@ -760,6 +1022,9 @@ function describeToolCall(toolName, args) {
     wait: '[ai] Жду загрузки',
     search_page: '[ai] Ищу на странице',
     screenshot_info: '[ai] Анализирую страницу',
+    db_query: '[ai] Запрашиваю данные из базы',
+    db_list_tables: '[ai] Читаю список таблиц базы',
+    db_describe_table: '[ai] Читаю схему таблицы',
   }[toolName];
 
   if (desc) return desc;

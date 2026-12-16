@@ -153,6 +153,20 @@
         <option value="gpt-4o-mini-tts"></option>
       </datalist>
     </div>
+    <hr class="settings-separator">
+    <div class="setting-group">
+      <label data-i18n="db_url">URL базы данных (sqld HTTP)</label>
+      <input type="text" id="cfg-db-url" placeholder="http://localhost:8080">
+    </div>
+    <div class="setting-group">
+      <label data-i18n="db_token">Токен базы данных (необязательно)</label>
+      <input type="password" id="cfg-db-token" placeholder="" autocomplete="off">
+    </div>
+    <div class="setting-group">
+      <label data-i18n="db_max_rows">Максимум строк в ответе (по умолчанию 100)</label>
+      <input type="number" id="cfg-db-max-rows" min="1" max="1000" placeholder="100">
+      <small class="hint" data-i18n="db_hint">Доступны только запросы на чтение (SELECT/WITH/EXPLAIN/PRAGMA).</small>
+    </div>
     <div class="setting-group">
       <label data-i18n="trigger_word">Слово-триггер</label>
       <input type="text" id="cfg-trigger" placeholder="dodecahedron">
