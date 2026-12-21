@@ -33,6 +33,9 @@ var I18N = {
     saved_downloading: 'Скачиваю {url} ...', saved_saved: 'Сохранено: {title}',
     saved_error: 'Ошибка: {msg}', saved_btn: 'Сохранено ✓',
     debug_label: 'Распознанный текст (ключевое слово)', clear_btn: 'Очистить',
+    http_basic_user: 'Логин HTTP Basic (все эндпоинты)', http_basic_pass: 'Пароль HTTP Basic',
+    http_basic_hint: 'Если заполнено, применяется ко всем запросам (LLM, STT, Keyword, TTS, БД). API-ключи при этом отправляются в заголовке X-API-Key. Требуется HTTPS (кроме localhost).',
+    http_basic_user_invalid: 'Логин HTTP Basic не должен содержать символ ":"',
     llm_url: 'LLM URL', llm_key: 'LLM API Key', llm_model: 'Модель LLM',
     stt_url: 'STT URL (серверная модель)', stt_key: 'STT API Key', stt_model: 'Модель STT',
     keyword_url: 'Keyword URL (распознавание ключевого слова)',
@@ -71,6 +74,9 @@ var I18N = {
     saved_downloading: 'Downloading {url} ...', saved_saved: 'Saved: {title}',
     saved_error: 'Error: {msg}', saved_btn: 'Saved ✓',
     debug_label: 'Recognized text (keyword)', clear_btn: 'Clear',
+    http_basic_user: 'HTTP Basic login (all endpoints)', http_basic_pass: 'HTTP Basic password',
+    http_basic_hint: 'If set, it is applied to all requests (LLM, STT, Keyword, TTS, DB). API keys are then sent in the X-API-Key header. HTTPS is required (except localhost).',
+    http_basic_user_invalid: 'HTTP Basic login must not contain ":"',
     llm_url: 'LLM URL', llm_key: 'LLM API Key', llm_model: 'LLM model',
     stt_url: 'STT URL (server model)', stt_key: 'STT API Key', stt_model: 'STT model',
     keyword_url: 'Keyword URL (keyword recognition)',
@@ -109,6 +115,9 @@ var I18N = {
     saved_downloading: '正在下载 {url} ...', saved_saved: '已保存：{title}',
     saved_error: '错误：{msg}', saved_btn: '已保存 ✓',
     debug_label: '识别文本（关键词）', clear_btn: '清除',
+    http_basic_user: 'HTTP Basic 登录名（所有端点）', http_basic_pass: 'HTTP Basic 密码',
+    http_basic_hint: '如果填写，将应用于所有请求（LLM、STT、Keyword、TTS、数据库）。API 密钥将通过 X-API-Key 头发送。需要 HTTPS（localhost 除外）。',
+    http_basic_user_invalid: 'HTTP Basic 登录名不能包含 ":"',
     llm_url: 'LLM URL', llm_key: 'LLM API Key', llm_model: 'LLM 模型',
     stt_url: 'STT URL（服务器模型）', stt_key: 'STT API Key', stt_model: 'STT 模型',
     keyword_url: 'Keyword URL（关键词识别）',
@@ -618,6 +627,8 @@ browser.runtime.sendMessage({ type: 'GET_AGENT_STATE' }, function (response) {
 browser.runtime.sendMessage({ type: 'GET_CONFIG' }, function (response) {
   if (response && response.config) {
     var c = response.config;
+    document.getElementById('cfg-http-user').value = c.httpBasicUser || '';
+    document.getElementById('cfg-http-pass').value = c.httpBasicPass || '';
     document.getElementById('cfg-llm-url').value = c.llmUrl || '';
     document.getElementById('cfg-llm-api-key').value = c.llmApiKey || '';
     document.getElementById('cfg-llm-model').value = c.llmModel || c.model || '';
@@ -655,7 +666,14 @@ browser.runtime.sendMessage({ type: 'GET_CONFIG' }, function (response) {
 // Save settings
 // ---------------------------------------------------------------------------
 document.getElementById('save-btn').addEventListener('click', function () {
+  var httpBasicUser = document.getElementById('cfg-http-user').value.trim();
+  if (httpBasicUser.indexOf(':') >= 0) {
+    alert(t('http_basic_user_invalid'));
+    return;
+  }
   var newConfig = {
+    httpBasicUser: httpBasicUser,
+    httpBasicPass: document.getElementById('cfg-http-pass').value,
     llmUrl: document.getElementById('cfg-llm-url').value.trim(),
     llmApiKey: document.getElementById('cfg-llm-api-key').value.trim(),
     llmModel: document.getElementById('cfg-llm-model').value.trim(),

@@ -81,6 +81,16 @@
   <!-- Settings tab -->
   <div id="tab-settings" class="tab-content">
     <div class="setting-group">
+      <label data-i18n="http_basic_user">Логин HTTP Basic (все эндпоинты)</label>
+      <input type="text" id="cfg-http-user" placeholder="" autocomplete="off">
+    </div>
+    <div class="setting-group">
+      <label data-i18n="http_basic_pass">Пароль HTTP Basic</label>
+      <input type="password" id="cfg-http-pass" placeholder="" autocomplete="off">
+      <small class="hint" data-i18n="http_basic_hint">Если заполнено, применяется ко всем запросам (LLM, STT, Keyword, TTS, БД). API-ключи при этом отправляются в заголовке X-API-Key. Требуется HTTPS (кроме localhost).</small>
+    </div>
+    <hr class="settings-separator">
+    <div class="setting-group">
       <label data-i18n="llm_url">LLM URL</label>
       <input type="text" id="cfg-llm-url" placeholder="https://example.com/v1/chat/completions">
     </div>

@@ -28,6 +28,14 @@ Open the **Settings** tab in the popup and fill in:
 
 Keys are stored locally in `browser.storage.local` and sent as `Authorization: Bearer <key>`.
 
+### Optional HTTP Basic authentication
+
+In **Settings** you can set one **HTTP Basic login/password** pair for all endpoints (LLM, STT, Keyword, TTS, and the database). When both fields are empty, API keys are sent as `Authorization: Bearer <key>` as before. When the Basic login/password is set:
+
+- `Authorization: Basic <base64(login:password)>` is sent to every endpoint.
+- Per-endpoint API keys are sent in the `X-API-Key` header.
+- HTTPS is recommended; plain `http://` is allowed (including remote hosts) with a console warning that credentials are not encrypted.
+
 ## Features
 
 - Voice input (STT), spoken replies (TTS), and trigger-word detection.
@@ -41,7 +49,7 @@ Keys are stored locally in `browser.storage.local` and sent as `Authorization: B
 
 In **Settings** fill in:
 
-- **Database URL** — the sqld HTTP endpoint (e.g. `http://localhost:8080`) that accepts `POST` with `{"statements": ["..."]}` and returns JSON results.
+- **Database URL** — the sqld HTTP endpoint (e.g. `http://localhost:8080`). A missing scheme defaults to `http://`. The request format is chosen from the URL path: `/` uses the sqld v0 API (`{"statements": ["..."]}`), `/v1/execute` and `/v1/batch` use Hrana v1, and `/v2/pipeline` or `/v3/pipeline` use Hrana pipeline requests. If the base URL fails, the extension also tries `/v2/pipeline`, `/v3/pipeline`, and `/v1/execute` automatically.
 - **Database token** — optional; sent as `Authorization: Bearer <token>`.
 - **Max rows** — default row limit (100, capped at 1000 per call).
 

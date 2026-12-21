@@ -22,15 +22,87 @@ var DEFAULT_CONFIG = {
   dbUrl: '',
   dbAuthToken: '',
   dbMaxRows: 100,
+  httpBasicUser: '',
+  httpBasicPass: '',
 };
 
 var config = Object.assign({}, DEFAULT_CONFIG);
 
-// Build request headers, adding the OpenAI-style Authorization bearer token
-// when an API key is configured for the endpoint.
-function withAuth(headers, apiKey) {
+function httpBasicEnabled() {
+  return !!(config.httpBasicUser || config.httpBasicPass);
+}
+
+function basicAuthHeader(user, password) {
+  var bytes = new TextEncoder().encode(String(user || '') + ':' + String(password || ''));
+  var bin = '';
+  for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return 'Basic ' + btoa(bin);
+}
+
+function normalizeEndpointUrl(url) {
+  var s = String(url || '').trim();
+  if (s && !/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = 'http://' + s;
+  return s;
+}
+
+function checkBasicAuthUrl(url) {
+  if (!httpBasicEnabled()) return null;
+  try {
+    var u = new URL(String(url));
+    var host = (u.hostname || '').toLowerCase();
+    var isLocal = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+    if (u.protocol !== 'https:' && !(u.protocol === 'http:' && isLocal)) {
+      console.warn('[Pure Browser Agent] Basic auth over plain HTTP (credentials are not encrypted):', url);
+    }
+    return null;
+  } catch (e) {
+    return 'Invalid URL: ' + url;
+  }
+}
+
+function authHintForStatus(status) {
+  if (status === 401 || status === 403) {
+    return ' (authentication failed: check HTTP Basic login/password and API key)';
+  }
+  return '';
+}
+
+// Build request headers. When global HTTP Basic credentials are configured,
+// Authorization carries them and the optional per-endpoint API key is sent in
+// X-API-Key. Otherwise the API key is sent as an OpenAI-style Bearer token.
+function urlEmbeddedCredentials(url) {
+  try {
+    var u = new URL(String(url));
+    if (u.username || u.password) {
+      return { user: decodeURIComponent(u.username), pass: decodeURIComponent(u.password) };
+    }
+  } catch (_) {}
+  return null;
+}
+
+function stripUrlCredentials(url) {
+  try {
+    var u = new URL(String(url));
+    if (u.username || u.password) {
+      u.username = '';
+      u.password = '';
+      return u.toString();
+    }
+  } catch (_) {}
+  return url;
+}
+
+function withAuth(url, headers, apiKey) {
   var h = Object.assign({}, headers || {});
-  if (apiKey) h['Authorization'] = 'Bearer ' + apiKey;
+  var embedded = !httpBasicEnabled() ? urlEmbeddedCredentials(url) : null;
+  if (embedded || httpBasicEnabled()) {
+    var user = embedded ? embedded.user : config.httpBasicUser;
+    var pass = embedded ? embedded.pass : config.httpBasicPass;
+    h['Authorization'] = basicAuthHeader(user, pass);
+    if (apiKey) h['X-API-Key'] = apiKey;
+  } else if (apiKey) {
+    h['Authorization'] = 'Bearer ' + apiKey;
+  }
   return h;
 }
 var messages = [];
@@ -128,12 +200,62 @@ function loadConfig() {
   }).catch(function () {});
 }
 function saveConfig() { return browser.storage.local.set({ config: config }).catch(function () {}); }
+function normalizeToolArguments(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return '{}';
+  try { JSON.parse(raw); return raw; } catch (_) { return '{}'; }
+}
+
+function sanitizeMessages(list) {
+  if (!Array.isArray(list)) return [];
+  var out = [];
+  var seq = 0;
+  for (var i = 0; i < list.length; i++) {
+    var m = list[i];
+    if (!m || typeof m !== 'object') continue;
+    if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length) {
+      var fixed = [];
+      for (var j = 0; j < m.tool_calls.length; j++) {
+        var tc = m.tool_calls[j];
+        if (!tc || !tc.function || !tc.function.name) continue;
+        fixed.push({
+          id: tc.id || ('call_' + (++seq)),
+          type: tc.type || 'function',
+          function: { name: tc.function.name, arguments: normalizeToolArguments(tc.function.arguments) }
+        });
+      }
+      var resultsById = {};
+      var k = i + 1;
+      while (k < list.length && list[k] && list[k].role === 'tool') {
+        resultsById[list[k].tool_call_id] = list[k];
+        k++;
+      }
+      var kept = fixed.filter(function (c) { return !!resultsById[c.id]; });
+      if (kept.length) {
+        out.push({ role: 'assistant', content: m.content || null, tool_calls: kept });
+        for (var n = 0; n < kept.length; n++) out.push(resultsById[kept[n].id]);
+      }
+      i = k - 1;
+      continue;
+    }
+    if (m.role === 'tool') continue;
+    if (m.role === 'assistant') {
+      out.push({ role: 'assistant', content: m.content || '' });
+    } else if (m.role === 'user' || m.role === 'system') {
+      out.push(m);
+    }
+  }
+  return out;
+}
+
 function loadMessages() {
   return browser.storage.local.get('messages').then(function (stored) {
-    if (stored.messages) messages = stored.messages;
+    if (stored.messages) messages = sanitizeMessages(stored.messages);
   }).catch(function () {});
 }
-function saveMessages() { return browser.storage.local.set({ messages: messages.slice(-100) }).catch(function () {}); }
+function saveMessages() {
+  messages = sanitizeMessages(messages);
+  return browser.storage.local.set({ messages: messages.slice(-100) }).catch(function () {});
+}
 
 // ===========================================================================
 // Admin mode (hidden debug) - guarded by a secret question/answer dialogue
@@ -183,12 +305,14 @@ function sendToKeyword(audioBlob) {
   // the trigger when the single-threaded keyword server is briefly busy. Let
   // the request finish naturally; only report a timeout if it truly hangs.
   return new Promise(function (resolve, reject) {
+    var urlErr = checkBasicAuthUrl(config.keywordUrl);
+    if (urlErr) { reject(new Error('Keyword: ' + urlErr)); return; }
     var settled = false;
     var timer = setTimeout(function () { if (!settled) { settled = true; reject(new Error('Timeout ' + config.keywordUrl)); } }, 12000);
-    fetch(config.keywordUrl, { method: 'POST', headers: withAuth(null, config.keywordApiKey), body: fd }).then(function (r) {
+    fetch(config.keywordUrl, { method: 'POST', headers: withAuth(config.keywordUrl, null, config.keywordApiKey), body: fd }).then(function (r) {
       if (settled) return;
       settled = true; clearTimeout(timer);
-      if (!r.ok) reject(new Error('Keyword ' + r.status));
+      if (!r.ok) reject(new Error('Keyword ' + r.status + authHintForStatus(r.status)));
       else resolve(r.json());
     }).catch(function (e) {
       if (settled) return;
@@ -357,7 +481,7 @@ var SYSTEM_PROMPT = [
   'You have the following tools available to interact with the current web page.',
   'Use tools when the user asks you to do something on the page.',
   'Use the take_screenshot tool to inspect the visual layout of a page (the image is sent to you).',
-  'When the user asks about data in the remote database, use db_list_tables and db_describe_table to inspect the schema first, then db_query with read-only SQL. Do not use page tools for database queries.',
+  'The remote database is SQLite/libSQL (sqld). When the user asks about data in it, use db_list_tables and db_describe_table to inspect the schema first, then db_query with read-only SQLite syntax. Never use MySQL/PostgreSQL-only syntax such as SHOW TABLES or DESCRIBE. Do not use page tools for database queries.',
   'For general questions, answer normally in plain text.',
   'IMPORTANT: Never use markdown formatting. No asterisks, hashes, backticks, or code fences. NEVER use such symbols as "*", "/", "\\". NEVER use fonts and text highlighting. ',
   'Respond in plain text only.',
@@ -466,9 +590,10 @@ function normalizeDbResult(r, maxRows) {
     return typeof c === 'string' ? c : (c && c.name) || String(c);
   }) : [];
   var rawRows = Array.isArray(r.rows) ? r.rows : [];
+  var totalRows = rawRows.length;
   var rowCount = typeof r.rows_count === 'number'
     ? r.rows_count
-    : (typeof r.affected_row_count === 'number' ? r.affected_row_count : rawRows.length);
+    : (Array.isArray(r.rows) ? totalRows : (typeof r.affected_row_count === 'number' ? r.affected_row_count : totalRows));
   var limit = maxRows > 0 ? maxRows : 100;
   var truncated = false;
   if (rawRows.length > limit) {
@@ -534,40 +659,133 @@ function parseSqldResponse(json, maxRows) {
   }
   if (typeof json === 'object') {
     if (json.error) return normalizeDbResult(json, maxRows);
-    if (json.result) return normalizeDbResult(json.result, maxRows);
+    if (json.result) {
+      var result = json.result;
+      if (Array.isArray(result.step_results)) {
+        var errItem = Array.isArray(result.step_errors) ? result.step_errors[0] : null;
+        if (errItem) {
+          var emsg = errItem.message ? errItem.message : errItem;
+          return { error: String(emsg) };
+        }
+        return normalizeDbResult(result.step_results[0] || {}, maxRows);
+      }
+      return normalizeDbResult(result, maxRows);
+    }
   }
   return { error: 'Unexpected database response: ' + JSON.stringify(json).slice(0, 300) };
+}
+
+function buildSqldRequestBody(url, sql) {
+  var pathname = '';
+  try { pathname = new URL(String(url)).pathname.toLowerCase(); } catch (_) {}
+  var stmt = { sql: sql, want_rows: true };
+  if (/\/v[23]\/pipeline\/?$/.test(pathname)) {
+    return { requests: [{ type: 'execute', stmt: stmt }] };
+  }
+  if (/\/v1\/execute\/?$/.test(pathname)) {
+    return { stmt: stmt };
+  }
+  if (/\/v1\/batch\/?$/.test(pathname)) {
+    return { batch: { steps: [{ stmt: stmt }] } };
+  }
+  return { statements: [sql] };
+}
+
+function sqldEndpointCandidates(dbUrl, sql) {
+  var primary = { url: dbUrl, body: buildSqldRequestBody(dbUrl, sql) };
+  var pathname = '';
+  try { pathname = new URL(dbUrl).pathname.toLowerCase(); } catch (_) {}
+  if (/\/v[123]\/(pipeline|execute|batch)\/?$/.test(pathname)) return [primary];
+  var base = dbUrl.replace(/\/+$/, '');
+  var list = [primary];
+  var suffix = ['/v2/pipeline', '/v3/pipeline', '/v1/execute'];
+  for (var i = 0; i < suffix.length; i++) {
+    var u = base + suffix[i];
+    list.push({ url: u, body: buildSqldRequestBody(u, sql) });
+  }
+  return list;
+}
+
+function isRetriableSqldFailure(status, text) {
+  if (status === 404 || status === 405 || status === 500) return true;
+  return /cannot deserialize|missing field|invalid path|unexpected/i.test(String(text || ''));
 }
 
 function sqldQuery(sql, maxRows) {
   if (!config.dbUrl || !String(config.dbUrl).trim()) {
     return Promise.resolve({ error: 'Database is not configured. Set the sqld URL in Settings.' });
   }
+  var rawDbUrl = normalizeEndpointUrl(config.dbUrl);
+  var dbUrl = stripUrlCredentials(rawDbUrl);
+  var dbUrlErr = checkBasicAuthUrl(dbUrl);
+  if (dbUrlErr) return Promise.resolve({ error: 'Database: ' + dbUrlErr });
   var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
   var timer = null;
   if (ctrl) {
     timer = setTimeout(function () { try { ctrl.abort(); } catch (_) {} }, 15000);
   }
-  var headers = { 'Content-Type': 'application/json' };
-  if (config.dbAuthToken) headers['Authorization'] = 'Bearer ' + config.dbAuthToken;
-  return fetch(String(config.dbUrl).trim(), {
-    method: 'POST',
-    headers: headers,
-    body: JSON.stringify({ statements: [sql] }),
-    signal: ctrl ? ctrl.signal : undefined
-  }).then(function (resp) {
-    return resp.text().then(function (text) {
-      if (!resp.ok) throw new Error('Database HTTP ' + resp.status + ': ' + (text || resp.statusText));
-      var json;
-      try { json = JSON.parse(text); } catch (_) {
-        throw new Error('Invalid JSON from database: ' + text.slice(0, 300));
+  var headers = withAuth(rawDbUrl, { 'Content-Type': 'application/json' }, config.dbAuthToken);
+  var candidates = sqldEndpointCandidates(dbUrl, sql);
+  var lastError = '';
+  console.log('[Pure Browser Agent] DB SQL:', String(sql || '').slice(0, 1000));
+
+  function attempt(i) {
+    if (i >= candidates.length) {
+      return Promise.resolve({ error: lastError || 'Database request failed' });
+    }
+    var c = candidates[i];
+    console.log('[Pure Browser Agent] DB request ->', c.url);
+    return fetch(c.url, {
+      method: 'POST',
+      headers: headers,
+      body: JSON.stringify(c.body),
+      signal: ctrl ? ctrl.signal : undefined
+    }).then(function (resp) {
+      return resp.text().then(function (text) {
+        console.log('[Pure Browser Agent] DB response <-', c.url, resp.status, String(text || '').slice(0, 200));
+        if (resp.ok) {
+          var json;
+          try { json = JSON.parse(text); } catch (_) {
+            lastError = 'Invalid JSON from database (' + c.url + '): ' + String(text || '').slice(0, 300);
+            if (i + 1 < candidates.length) return attempt(i + 1);
+            return { error: lastError };
+          }
+          var parsed = parseSqldResponse(json, maxRows);
+          if (parsed.error && /^Unexpected database response/.test(parsed.error) && i + 1 < candidates.length) {
+            lastError = parsed.error;
+            return attempt(i + 1);
+          }
+          return parsed;
+        }
+        var parsedError = null;
+        try {
+          var errJson = JSON.parse(text);
+          if (errJson && errJson.error) {
+            parsedError = typeof errJson.error === 'string' ? errJson.error : (errJson.error.message || JSON.stringify(errJson.error));
+          }
+        } catch (_) {}
+        if (parsedError) {
+          return { error: 'Database error: ' + parsedError + authHintForStatus(resp.status) };
+        }
+        var errText = 'Database HTTP ' + resp.status + authHintForStatus(resp.status) + ' (' + c.url + '): ' + (text || resp.statusText);
+        if (i + 1 < candidates.length && isRetriableSqldFailure(resp.status, text)) {
+          lastError = errText;
+          return attempt(i + 1);
+        }
+        return { error: errText };
+      });
+    }, function (e) {
+      if (e && e.name === 'AbortError') return { error: 'Database request timed out' };
+      var netErr = 'Database request to ' + c.url + ' failed: ' + (e && e.message ? e.message : String(e));
+      if (i + 1 < candidates.length) {
+        lastError = netErr;
+        return attempt(i + 1);
       }
-      return parseSqldResponse(json, maxRows);
+      return { error: netErr };
     });
-  }).catch(function (e) {
-    if (e && e.name === 'AbortError') return { error: 'Database request timed out' };
-    return { error: e && e.message ? e.message : String(e) };
-  }).then(function (res) {
+  }
+
+  return attempt(0).then(function (res) {
     if (timer) clearTimeout(timer);
     return res;
   });
@@ -575,7 +793,10 @@ function sqldQuery(sql, maxRows) {
 
 function dbReadOnlyQuery(sql, maxRows) {
   var err = validateReadOnlySql(sql);
-  if (err) return Promise.resolve({ error: err });
+  if (err) {
+    console.warn('[Pure Browser Agent] DB query blocked:', err, String(sql || '').slice(0, 200));
+    return Promise.resolve({ error: err });
+  }
   var limit = Number(maxRows) > 0
     ? Math.floor(Number(maxRows))
     : (Number(config.dbMaxRows) > 0 ? Math.floor(Number(config.dbMaxRows)) : 100);
@@ -589,6 +810,7 @@ function dbReadOnlyQuery(sql, maxRows) {
 // ---------------------------------------------------------------------------
 function executeTool(toolName, args, tabId) {
   args = args || {};
+  console.log('[Pure Browser Agent] executeTool:', toolName, JSON.stringify(args).slice(0, 300));
 
   // --- open_new_tab: create a new browser tab -------------------------------
   if (toolName === 'open_new_tab') {
@@ -660,13 +882,16 @@ function executeTool(toolName, args, tabId) {
 
   // --- db_query: read-only SQL query against sqld ----------------------------
   if (toolName === 'db_query') {
-    return dbReadOnlyQuery(String(args.sql || ''), args.max_rows);
+    var sql = String(args.sql || '').trim();
+    var fence = sql.match(/^```(?:sql|sqlite)?\s*\n?([\s\S]*?)\n?```$/i);
+    if (fence) sql = fence[1].trim();
+    return dbReadOnlyQuery(sql, args.max_rows);
   }
 
   // --- db_list_tables: tables and views from sqlite_master -------------------
   if (toolName === 'db_list_tables') {
     return dbReadOnlyQuery(
-      "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name",
+      "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'libsql_%' ORDER BY type, name",
       1000
     ).then(function (res) {
       if (res.error) return res;
@@ -682,10 +907,16 @@ function executeTool(toolName, args, tabId) {
   // --- db_describe_table: PRAGMA table_info(column schema) -------------------
   if (toolName === 'db_describe_table') {
     var table = String(args.table || '').trim();
-    if (!/^[A-Za-z0-9_]+$/.test(table)) {
+    if ((table[0] === '"' && table[table.length - 1] === '"') ||
+        (table[0] === '`' && table[table.length - 1] === '`') ||
+        (table[0] === '[' && table[table.length - 1] === ']')) {
+      table = table.slice(1, -1);
+    }
+    if (!table || table.length > 256 || /[\x00-\x1f]/.test(table)) {
       return Promise.resolve({ error: 'Invalid table name' });
     }
-    return dbReadOnlyQuery('PRAGMA table_info("' + table + '")', 1000).then(function (res) {
+    var safeTable = table.replace(/"/g, '""');
+    return dbReadOnlyQuery('PRAGMA table_info("' + safeTable + '")', 1000).then(function (res) {
       if (res.error) return res;
       var cols = res.columns || [];
       var idx = function (n) { return cols.indexOf(n); };
@@ -846,13 +1077,18 @@ function callLLM(apiMessages, tools) {
   // stream promptly. If abort fires, reject immediately.
   var ctrl = typeof AbortController !== 'undefined' ? llmAbortCtrl : null;
 
+  var llmUrlErr = checkBasicAuthUrl(config.llmUrl);
+  if (llmUrlErr) return Promise.reject(new Error('LLM: ' + llmUrlErr));
+
   return fetch(config.llmUrl, {
     method: 'POST',
-    headers: withAuth({ 'Content-Type': 'application/json' }, config.llmApiKey),
+    headers: withAuth(config.llmUrl, { 'Content-Type': 'application/json' }, config.llmApiKey),
     body: JSON.stringify(body),
     signal: ctrl ? ctrl.signal : undefined,
   }).then(function (resp) {
-    if (!resp.ok) return resp.text().then(function (t) { throw new Error(t || resp.statusText); });
+    if (!resp.ok) return resp.text().then(function (t) {
+      throw new Error('LLM HTTP ' + resp.status + authHintForStatus(resp.status) + ': ' + (t || resp.statusText));
+    });
 
     var reader = resp.body.getReader();
     var decoder = new TextDecoder();
@@ -916,7 +1152,11 @@ function callLLM(apiMessages, tools) {
       var keys = Object.keys(toolCalls);
       for (var i = 0; i < keys.length; i++) {
         var tc = toolCalls[keys[i]];
-        if (tc.name) calls.push(tc);
+        if (tc.name) {
+          if (!tc.id) tc.id = 'call_' + Date.now() + '_' + i;
+          tc.arguments = normalizeToolArguments(tc.arguments);
+          calls.push(tc);
+        }
       }
       return { content: content, tool_calls: calls };
     }
@@ -1115,6 +1355,9 @@ function agentLoop(userText, sendResponse, skipUserPush) {
     return getTools().then(function (tools) {
       var openaiTools = typeof getOpenAITools === 'function' ? getOpenAITools(tools) : [];
 
+      // Repair history before sending: empty/invalid tool arguments and orphan
+      // tool messages make llama.cpp-style servers return HTTP 500.
+      messages = sanitizeMessages(messages);
       // Build messages for API (keep last 20 for context).
       var tail = messages.slice(-20);
       var apiMessages = [
@@ -1154,7 +1397,7 @@ function agentLoop(userText, sendResponse, skipUserPush) {
             return {
               id: tc.id,
               type: 'function',
-              function: { name: tc.name, arguments: tc.arguments }
+              function: { name: tc.name, arguments: normalizeToolArguments(tc.arguments) }
             };
           })
         });
@@ -1267,8 +1510,10 @@ function sendToSTT(audioBlob) {
   fd.append('file', audioBlob, 'recording.wav');
   fd.append('model', config.sttModel || 'gigaam-v3-e2e-rnnt');
   fd.append('response_format', 'json');
-  return fetch(config.sttUrl, { method: 'POST', headers: withAuth(null, config.sttApiKey), body: fd }).then(function (r) {
-    if (!r.ok) throw new Error('STT ' + r.status);
+  var sttUrlErr = checkBasicAuthUrl(config.sttUrl);
+  if (sttUrlErr) return Promise.reject(new Error('STT: ' + sttUrlErr));
+  return fetch(config.sttUrl, { method: 'POST', headers: withAuth(config.sttUrl, null, config.sttApiKey), body: fd }).then(function (r) {
+    if (!r.ok) throw new Error('STT ' + r.status + authHintForStatus(r.status));
     return r.json();
   });
 }
@@ -1286,13 +1531,15 @@ function playTTS(text) {
   console.log('[Pure Browser Agent] playTTS called, ttsUrl:', config.ttsUrl, 'text length:', text ? text.length : 0);
   if (!config.ttsUrl) { console.warn('[Pure Browser Agent] TTS: no ttsUrl configured'); return Promise.resolve(); }
   if (!text || !text.trim()) { console.warn('[Pure Browser Agent] TTS: empty text'); return Promise.resolve(); }
+  var ttsUrlErr = checkBasicAuthUrl(config.ttsUrl);
+  if (ttsUrlErr) { console.warn('[Pure Browser Agent] TTS:', ttsUrlErr); return Promise.resolve(); }
   return fetch(config.ttsUrl, {
     method: 'POST',
-    headers: withAuth({ 'Content-Type': 'application/json' }, config.ttsApiKey),
+    headers: withAuth(config.ttsUrl, { 'Content-Type': 'application/json' }, config.ttsApiKey),
     body: JSON.stringify({ model: config.ttsModel || 'omnivoice', text: text.replace(/\*/g, ''), voice: detectLang(text), rate: 175 }),
   }).then(function (r) {
     console.log('[Pure Browser Agent] TTS response status:', r.status);
-    if (!r.ok) throw new Error('TTS ' + r.status);
+    if (!r.ok) throw new Error('TTS ' + r.status + authHintForStatus(r.status));
     return r.blob();
   }).then(function (b) {
     console.log('[Pure Browser Agent] TTS audio blob size:', b.size);

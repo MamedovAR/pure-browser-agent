@@ -159,7 +159,7 @@ var BUILTIN_TOOLS = [
   },
   {
     name: 'db_query',
-    description: 'Run a read-only SQL query against the remote database (sqld). Use for SELECT/WITH/EXPLAIN/PRAGMA. Returns columns and rows as JSON. Use db_list_tables and db_describe_table to inspect the schema first.',
+    description: 'Run a read-only SQL query against the remote SQLite/libSQL database (sqld). Use SQLite syntax (SELECT/WITH/EXPLAIN/PRAGMA), not MySQL/PostgreSQL syntax such as SHOW TABLES or DESCRIBE. Returns columns and rows as JSON. Use db_list_tables and db_describe_table to inspect the schema first.',
     parameters: {
       type: 'object',
       properties: {
